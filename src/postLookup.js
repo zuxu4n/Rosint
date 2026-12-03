@@ -9,13 +9,18 @@ export const RETRY_JITTER = 0.25;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// Retry-After is either seconds or an HTTP date.
+// Retry-After is either seconds or an HTTP date. Arctic Shift also sends the
+// seconds until its rate-limit window resets on 422 responses.
 export function retryAfterMs(response, now = Date.now) {
-    const value = response?.headers?.get?.("retry-after");
-    if (!value) return null;
-    if (/^\d+$/.test(value.trim())) return Number(value) * 1000;
-    const date = Date.parse(value);
-    return Number.isNaN(date) ? null : Math.max(0, date - now());
+    const headers = response?.headers;
+    const value = headers?.get?.("retry-after");
+    if (value) {
+        if (/^\d+$/.test(value.trim())) return Number(value) * 1000;
+        const date = Date.parse(value);
+        if (!Number.isNaN(date)) return Math.max(0, date - now());
+    }
+    const reset = headers?.get?.("x-ratelimit-reset");
+    return /^\d+$/.test(reset?.trim() ?? "") ? Number(reset) * 1000 : null;
 }
 
 // Exponential backoff for the nth retry (0-based): 1.5s, 3s, 6s, each
@@ -36,18 +41,25 @@ export async function fetchWithBackoff(url, {
     now = Date.now,
     random = Math.random,
     onRetry,
+    retryStatuses,
+    maxRetryAfterMs = MAX_RETRY_AFTER_MS,
 } = {}) {
+    const retryable = (res) => retryStatuses
+        ? retryStatuses.includes(res.status)
+        : res.status === 429 || res.status >= 500;
     for (let attempt = 0; ; attempt++) {
+        if (init?.signal?.aborted) return null;
         let res = null;
         try {
             res = await fetcher(url, init);
         } catch { /* network error - retryable */ }
         if (res?.ok) return res;
-        if (res && res.status !== 429 && res.status < 500) return null;
-        if (attempt >= retries) return null;
+        if (res && !retryable(res)) return null;
+        if (init?.signal?.aborted || attempt >= retries) return null;
         const delay = retryAfterMs(res, now) ?? backoffDelayMs(attempt, random);
-        if (delay > MAX_RETRY_AFTER_MS) return null;
+        if (delay > maxRetryAfterMs) return null;
         await wait(delay);
+        if (init?.signal?.aborted) return null;
         onRetry?.(attempt + 1);
     }
 }
