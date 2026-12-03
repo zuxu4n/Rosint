@@ -19,7 +19,7 @@ function run(fetchPage, overrides = {}) {
 
 test("exports past the first page of each archive, merging duplicates and preserving timestamp ties", async () => {
     const posts = {
-        arctic: [post("p1", 100, { title: "Photo", score: 5 }), post("p2", 90), post("p3", 90), post("p4", 50)],
+        arctic: [post("p1", 100, { title: "Photo", score: 5, subreddit: "pics" }), post("p2", 90), post("p3", 90), post("p4", 50)],
         pullpush: [post("p1", 100, { thumbnail: "https://img.example/photo.jpg", ups: 7, downs: 2 }), post("p5", 40)],
     };
     const result = await run(async (source, type, before = Infinity) => type === "posts"
@@ -28,9 +28,12 @@ test("exports past the first page of each archive, merging duplicates and preser
 
     assert.deepEqual(result.posts.map((item) => item.id), ["p1", "p2", "p3", "p4", "p5"]);
     assert.deepEqual(result.posts[0], {
-        id: "p1", author: null, heading: "Photo", post_title: "Photo", subreddit: null,
+        id: "p1", author: null, heading: "Photo", post_title: "Photo", subreddit: "pics",
+        subreddit_name_prefixed: "r/pics", subreddit_url: "https://www.reddit.com/r/pics/",
         upvotes: 7, downvotes: 2, score: 5, post_link: "https://www.reddit.com/comments/p1/",
-        thumbnail_url: "https://img.example/photo.jpg", created_utc: 100, body: null,
+        thumbnail_url: "https://img.example/photo.jpg", created_utc: 100,
+        created_at: "1970-01-01T00:01:40.000Z", created_date: "1970-01-01",
+        created_time: "00:01:40 UTC", body: null,
     });
     assert.deepEqual(result.comments, []);
     assert.equal(result.partial, true); // a whole page at one second may have hidden more records
@@ -51,8 +54,11 @@ test("exports comment text and uses the parent post for shared thread fields", a
     assert.equal(result.partial, false);
     assert.deepEqual(result.comments[0], {
         id: "c1", author: null, heading: "The thread", post_title: "The thread", subreddit: "test",
+        subreddit_name_prefixed: "r/test", subreddit_url: "https://www.reddit.com/r/test/",
         upvotes: null, downvotes: null, score: -3, post_link: "https://www.reddit.com/r/test/comments/p1/title/",
-        thumbnail_url: "https://img.example/photo?a=1&b=2", created_utc: 20, body: "A reply",
+        thumbnail_url: "https://img.example/photo?a=1&b=2", created_utc: 20,
+        created_at: "1970-01-01T00:00:20.000Z", created_date: "1970-01-01",
+        created_time: "00:00:20 UTC", body: "A reply",
         comment_link: "https://www.reddit.com/r/test/comments/p1/title/c1/",
     });
     assert.equal(result.comments[1].comment_link, "https://www.reddit.com/comments/p1/_/c2/");

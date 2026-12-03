@@ -36,18 +36,25 @@ function formatRecord(item, type, parentPost) {
     const path = postId ? `/comments/${postId}/` : null;
     const postLink = redditLink(post?.permalink, path);
     const title = post?.title || item.link_title || null;
+    const subreddit = item.subreddit ?? post?.subreddit ?? null;
+    const created = new Date(Number(item.created_utc) * 1000);
     const record = {
         id: item.id,
         author: item.author ?? null,
         heading: title,
         post_title: title,
-        subreddit: item.subreddit ?? post?.subreddit ?? null,
+        subreddit,
+        subreddit_name_prefixed: subreddit ? `r/${subreddit}` : null,
+        subreddit_url: subreddit ? `${REDDIT}/r/${encodeURIComponent(subreddit)}/` : null,
         upvotes: Number.isFinite(item.ups) ? item.ups : null,
         downvotes: Number.isFinite(item.downs) ? item.downs : null,
         score: Number.isFinite(item.score) ? item.score : null,
         post_link: postLink,
         thumbnail_url: thumbnail(post) ?? httpUrl(item.link_thumbnail),
         created_utc: Number(item.created_utc),
+        created_at: created.toISOString(),
+        created_date: created.toISOString().slice(0, 10),
+        created_time: created.toISOString().slice(11, 19) + " UTC",
     };
     return isPost
         ? { ...record, body: item.selftext ?? null }
