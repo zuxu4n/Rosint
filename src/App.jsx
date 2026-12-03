@@ -380,10 +380,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // network errors. Deterministic 4xx (404s, Arctic's 422 keyword rejection for
 // very active users) fail fast so fetchBoth can degrade to PullPush
 // immediately instead of stalling behind doomed retries.
-async function safeFetch(url, { retry = true, onRetry, signal } = {}) {
+async function safeFetch(url, { retry = true, onRetry, signal, retries, retryStatuses, maxRetryAfterMs } = {}) {
     const res = await fetchWithBackoff(url, {
         init: { headers: { Accept: "application/json" }, signal },
-        retries: retry ? undefined : 0,
+        retries: retry ? retries : 0,
+        retryStatuses,
+        maxRetryAfterMs,
         onRetry,
     });
     if (!res) return { data: [], ok: false };
@@ -1818,7 +1820,16 @@ function DownloadInfo({ username }) {
                 fetchPage: async (source, type, before, signal) => {
                     const url = new URL(buildUrls(username, type, { before })[source]);
                     if (source === "pullpush") url.searchParams.set("size", LIMIT);
-                    const { data, ok } = await safeFetch(url.href, { signal });
+                    const { data, ok } = await safeFetch(url.href, {
+                        signal,
+                        retries: 6,
+                        // Arctic Shift uses a 422 "Timeout. Maybe slow down a bit"
+                        // for its dynamic rate limit, especially while walking a
+                        // long history. Wait for X-RateLimit-Reset and retry.
+                        retryStatuses: [422, 429, 500, 502, 503, 504],
+                        maxRetryAfterMs: 120000,
+                        onRetry: () => setStatus(`Archive is busy. Waiting before retrying ${type}…`),
+                    });
                     return ok ? data : null;
                 },
                 lookupPost,
