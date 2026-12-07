@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { backoffDelayMs, fetchWithBackoff, MAX_RETRIES } from '../src/postLookup.js';
+import { backoffDelayMs, fetchWithBackoff, isArcticTimeout, MAX_RETRIES } from '../src/postLookup.js';
 
 const url = 'https://archive.example/api/posts/search';
 
@@ -69,6 +69,37 @@ test('a 404 fails at once without retrying', async () => {
     assert.equal(calls.length, 1);
     assert.deepEqual(waits, []);
     assert.deepEqual(retries, []);
+});
+
+const arcticTimeoutBody = JSON.stringify({ data: null, error: 'Timeout. Maybe slow down a bit' });
+
+test('an Arctic 422 timeout is retried with backoff; other 422s are not', async () => {
+    const replies = [new Response(arcticTimeoutBody, { status: 422 }), new Response('{}', { status: 200 })];
+    const { options, waits, retries } = setup();
+    const timedOut = await fetchWithBackoff(url, { ...options, fetcher: async () => replies.shift() });
+    assert.equal(timedOut.status, 200);
+    assert.deepEqual(waits, [1500]);
+    assert.deepEqual(retries, [1]);
+
+    let calls = 0;
+    const refused = async () => { calls++; return Response.json({ data: null, error: 'Not allowed' }, { status: 422 }); };
+    assert.equal(await fetchWithBackoff(url, { ...setup().options, fetcher: refused }), null);
+    assert.equal(calls, 1);
+});
+
+test('retryArcticTimeout: false fails an Arctic timeout at once', async () => {
+    let calls = 0;
+    const fetcher = async () => { calls++; return new Response(arcticTimeoutBody, { status: 422 }); };
+    assert.equal(await fetchWithBackoff(url, { ...setup().options, fetcher, retryArcticTimeout: false }), null);
+    assert.equal(calls, 1);
+});
+
+test('only a 422 with a timeout error counts as an Arctic timeout', async () => {
+    assert.equal(await isArcticTimeout(new Response(arcticTimeoutBody, { status: 422 })), true);
+    assert.equal(await isArcticTimeout(Response.json({ error: 'Not allowed' }, { status: 422 })), false);
+    assert.equal(await isArcticTimeout(new Response('Timeout', { status: 422 })), false);
+    assert.equal(await isArcticTimeout(new Response(arcticTimeoutBody, { status: 429 })), false);
+    assert.equal(await isArcticTimeout(undefined), false);
 });
 
 test('retries: 0 makes a single attempt', async () => {

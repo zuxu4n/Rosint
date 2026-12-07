@@ -2,6 +2,7 @@ import { useState, useCallback, useEffect, useMemo, useRef, Component } from "re
 import { normalizeUsername } from "./normalizeUsername.js";
 import { dynamicallyBlocked } from "./blocklist.js";
 import { createPostLookup, fetchWithBackoff } from "./postLookup.js";
+import { arcticFirst } from "./arcticFirst.js";
 
 // ─── API Config ───────────────────────────────────────────────────────────────
 
@@ -375,14 +376,15 @@ function getCommentImage(comment) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Retries with exponential backoff (see fetchWithBackoff), but only for
-// failures that can plausibly clear on their own: 429 rate limits, 5xx, and
-// network errors. Deterministic 4xx (404s, Arctic's 422 keyword rejection for
-// very active users) fail fast so fetchBoth can degrade to PullPush
-// immediately instead of stalling behind doomed retries.
-async function safeFetch(url, { retry = true, onRetry } = {}) {
+// failures that can plausibly clear on their own: 429 rate limits, 5xx,
+// Arctic's 422 "Timeout" under load, and network errors. Other 4xx (404s,
+// Arctic's 422 keyword rejection for very active users) fail fast so
+// fetchBoth can degrade to PullPush instead of stalling behind doomed retries.
+async function safeFetch(url, { retry = true, onRetry, retryArcticTimeout } = {}) {
     const res = await fetchWithBackoff(url, {
         init: { headers: { Accept: "application/json" } },
         retries: retry ? undefined : 0,
+        retryArcticTimeout,
         onRetry,
     });
     if (!res) return { data: [], ok: false };
@@ -479,15 +481,21 @@ function ratioSeries(numeratorSeries, denominatorSeries) {
         .filter(Boolean);
 }
 
+// Resolves with the page as soon as Arctic answers. `rest`, when set, resolves
+// with PullPush merged in; see arcticFirst.
 async function fetchBoth(username, type, pagination = {}, dateFilters = {}, { onRetry } = {}) {
     // Recheck on pagination too; a removal may have been approved since search.
-    if (await isBlockedUser(username)) return { items: [], sources: [], arcticDown: false };
+    if (await isBlockedUser(username)) return { items: [], sources: [], arcticDown: false, rest: null };
     const { arctic, pullpush } = buildUrls(username, type, pagination, dateFilters);
-    const [arcticRes, pullpushRes] = await Promise.all([
-        safeFetch(arctic, { onRetry }),
-        safeFetch(pullpush, { onRetry }),
-    ]);
+    // A keyword search Arctic refuses for a very active user is not retried;
+    // it degrades to PullPush.
+    const arcticRequest = safeFetch(arctic, { onRetry, retryArcticTimeout: !dateFilters.keywords });
+    const pullpushRequest = safeFetch(pullpush, { onRetry });
+    return arcticFirst(arcticRequest, pullpushRequest, (arcticRes, pullpushRes) =>
+        mergeArchives(type, dateFilters, arcticRes, pullpushRes));
+}
 
+function mergeArchives(type, dateFilters, arcticRes, pullpushRes) {
     const seen = new Set();
     const merged = [];
     const sources = [];
@@ -1696,6 +1704,8 @@ function GlobalChartsPanel({ compact }) {
     );
 }
 
+const pageBounds = (items) => ({ firstUtc: items[0].created_utc, lastUtc: items[items.length - 1].created_utc });
+
 function usePaginatedFetch(type) {
     const [items, setItems] = useState([]);
     const [sources, setSources] = useState([]);
@@ -1707,36 +1717,60 @@ function usePaginatedFetch(type) {
     const [arcticDown, setArcticDown] = useState(false);
     // True once safeFetch has started retrying the current request.
     const [retrying, setRetrying] = useState(false);
+    // Arctic's results are on screen and PullPush's have not merged in yet.
+    const [pullpushPending, setPullpushPending] = useState(false);
 
     // Guards against a slow response landing after a newer request has already
     // rendered: only the latest call may write state. The backoff in safeFetch
-    // can hold a request open for 10s+, which is plenty of time for the user to
-    // have started a different search.
+    // can hold a request open for 10s+, and a PullPush merge can land 30s after
+    // Arctic's results, which is plenty of time for the user to have started a
+    // different search.
     const seqRef = useRef(0);
 
-    const _fetch = useCallback(async (username, pagination, filters) => {
+    // onItems receives the page's items each time they render: once with
+    // Arctic's results and again when PullPush merges in. Resolves false when
+    // a newer request superseded this one before anything rendered.
+    const _fetch = useCallback(async (username, pagination, filters, onItems) => {
         const seq = ++seqRef.current;
-        setLoading(true);
-        setRetrying(false);
-        setError(null);
-        const onRetry = () => { if (seq === seqRef.current) setRetrying(true); };
-        try {
-            const { items: data, sources: srcs, arcticDown: down } = await fetchBoth(username, type, pagination, filters, { onRetry });
-            if (seq !== seqRef.current) return null; // superseded by a newer request
+        const isLatest = () => seq === seqRef.current;
+        const show = ({ items: data, sources: srcs, arcticDown: down }) => {
             setItems(data);
             setSources(srcs);
             setArcticDown(down);
-            return data;
+            onItems(data);
+        };
+        const settle = () => {
+            if (!isLatest()) return;
+            setPullpushPending(false);
+            setRetrying(false);
+        };
+        setLoading(true);
+        setRetrying(false);
+        setPullpushPending(false);
+        setError(null);
+        const onRetry = () => { if (isLatest()) setRetrying(true); };
+        let rest = null;
+        try {
+            const result = await fetchBoth(username, type, pagination, filters, { onRetry });
+            if (!isLatest()) return false;
+            show(result);
+            if (result.rest) {
+                rest = result.rest;
+                setPullpushPending(true);
+                rest.then((merged) => { if (isLatest()) show(merged); })
+                    .catch(() => { /* keep Arctic's results */ })
+                    .finally(settle);
+            }
+            return true;
         } catch (err) {
-            if (seq !== seqRef.current) return null;
+            if (!isLatest()) return false;
             setError(err.message);
             setItems([]);
-            return [];
+            onItems([]);
+            return true;
         } finally {
-            if (seq === seqRef.current) {
-                setLoading(false);
-                setRetrying(false);
-            }
+            if (isLatest()) setLoading(false);
+            if (!rest) settle();
         }
     }, [type]);
 
@@ -1744,37 +1778,40 @@ function usePaginatedFetch(type) {
         setPage(1);
         setPageStack([]);
         setStoredFilters(filters);
-        const data = await _fetch(username, {}, filters);
-        if (data && data.length > 0) {
-            setPageStack([{ firstUtc: data[0].created_utc, lastUtc: data[data.length - 1].created_utc }]);
-        }
-        return data;
+        await _fetch(username, {}, filters, (data) => {
+            if (data.length > 0) setPageStack([pageBounds(data)]);
+        });
     }, [_fetch]);
 
     const goNext = useCallback(async (username) => {
         const current = pageStack[pageStack.length - 1];
         if (!current) return;
-        const data = await _fetch(username, { before: current.lastUtc }, storedFilters);
-        if (data === null) return; // superseded — don't touch the newer request's state
-        if (data.length > 0) {
-            setPageStack((prev) => [...prev, { firstUtc: data[0].created_utc, lastUtc: data[data.length - 1].created_utc }]);
-            setPage((p) => p + 1);
-        }
-        window.scrollTo({ top: 0, behavior: "smooth" });
+        let added = false;
+        const shown = await _fetch(username, { before: current.lastUtc }, storedFilters, (data) => {
+            if (data.length === 0) return;
+            // A PullPush merge replaces the entry Arctic's results added. Read
+            // `added` now; React may run the updater after it changes.
+            const replace = added;
+            setPageStack((prev) => [...(replace ? prev.slice(0, -1) : prev), pageBounds(data)]);
+            if (!replace) setPage((p) => p + 1);
+            added = true;
+        });
+        if (shown) window.scrollTo({ top: 0, behavior: "smooth" });
     }, [_fetch, pageStack, storedFilters]);
 
     const goPrev = useCallback(async (username) => {
         if (pageStack.length <= 1) return;
         const newStack = pageStack.slice(0, -1);
         const prevEntry = newStack[newStack.length - 2];
-        const data = await _fetch(username, prevEntry ? { after: prevEntry.firstUtc } : {}, storedFilters);
-        if (data === null) return; // superseded — don't touch the newer request's state
-        if (data.length > 0) {
-            newStack[newStack.length - 1] = { firstUtc: data[0].created_utc, lastUtc: data[data.length - 1].created_utc };
-        }
-        setPageStack(newStack);
-        setPage((p) => p - 1);
-        window.scrollTo({ top: 0, behavior: "smooth" });
+        let moved = false;
+        const shown = await _fetch(username, prevEntry ? { after: prevEntry.firstUtc } : {}, storedFilters, (data) => {
+            const stack = [...newStack];
+            if (data.length > 0) stack[stack.length - 1] = pageBounds(data);
+            setPageStack(stack);
+            if (!moved) setPage((p) => p - 1);
+            moved = true;
+        });
+        if (shown) window.scrollTo({ top: 0, behavior: "smooth" });
     }, [_fetch, pageStack, storedFilters]);
 
     // Wipe back to the empty state without touching the network. Used for blocked
@@ -1782,16 +1819,22 @@ function usePaginatedFetch(type) {
     // going out — a request would both leak the lookup and let a caller infer the
     // block from the response.
     const clear = useCallback(() => {
+        // Drop requests still in flight, so an earlier search's PullPush merge
+        // cannot land under a blocked name.
+        seqRef.current++;
         setItems([]);
         setSources([]);
         setError(null);
+        setLoading(false);
+        setRetrying(false);
+        setPullpushPending(false);
         setPage(1);
         setPageStack([]);
         setStoredFilters({});
         setArcticDown(false);
     }, []);
 
-    return { items, sources, loading, retrying, error, page, arcticDown, reset, clear, goNext, goPrev };
+    return { items, sources, loading, retrying, pullpushPending, error, page, arcticDown, reset, clear, goNext, goPrev };
 }
 
 // ─── Dino Game (shown during maintenance) ──────────────────────────────────────
@@ -2249,6 +2292,7 @@ export default function App() {
 
     const active = activeTab === "posts" ? posts : comments;
     const allSources = [...new Set([...posts.sources, ...comments.sources])];
+    const pullpushPending = posts.pullpushPending || comments.pullpushPending;
 
     return (
         <div className="min-h-screen min-h-svh flex flex-col bg-[#0d0d0d] text-[#d7dadc]" style={{ fontFamily: "'Sora', sans-serif" }}>
@@ -2547,6 +2591,10 @@ export default function App() {
                                     {appliedSubreddit && (
                                         <p className="text-[#818384] mt-0.5">in <span className="text-[#ff4500] font-medium">r/{appliedSubreddit}</span></p>
                                     )}
+                                    {/* Kept mounted (empty) so screen readers announce the note. */}
+                                    <p role="status" className={`text-[11px] text-[#818384] ${pullpushPending ? "mt-0.5" : ""}`}>
+                                        {pullpushPending && "Still checking PullPush…"}
+                                    </p>
                                 </div>
                                 <button
                                     type="button"
@@ -2670,7 +2718,8 @@ export default function App() {
                             </div>
                         )}
 
-                        {initialLoading || active.loading ? (
+                        {/* An empty page waits for PullPush rather than flashing "no results". */}
+                        {initialLoading || active.loading || (active.pullpushPending && active.items.length === 0) ? (
                             <div className="flex items-center justify-center py-20 gap-3 text-[#818384]">
                                 <IconSpinner />
                                 <div className="flex flex-col">
