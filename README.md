@@ -8,7 +8,7 @@ https://github.com/user-attachments/assets/6967e195-7de8-42cf-8429-34ae6281db51
 
 ## Features
 
-- Arctic Shift and PullPush searches run directly in the browser, merged and deduplicated by ID.
+- Arctic Shift and PullPush searches run directly in the browser, merged and deduplicated by ID. Arctic results render first; slower PullPush results merge in when they arrive.
 - Posts and comments, date/subreddit/keyword filters, deleted-content filters, and post NSFW controls.
 - Timestamp pagination and anonymous search.
 - Static hashed restrictions plus current approved restrictions fetched from the separate removal service.

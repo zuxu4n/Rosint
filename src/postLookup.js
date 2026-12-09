@@ -29,13 +29,26 @@ export function backoffDelayMs(retry, random = Math.random) {
     return Math.round(DEFAULT_RETRY_DELAY_MS * 2 ** retry * (1 + RETRY_JITTER * random()));
 }
 
+// Arctic answers a query it could not finish in time with 422 and the error
+// "Timeout. Maybe slow down a bit". That usually clears within seconds, so it
+// is retried like a 429; other 422s are requests it will never accept.
+export async function isArcticTimeout(response) {
+    if (response?.status !== 422) return false;
+    try {
+        const body = await response.json();
+        return typeof body?.error === "string" && /timeout/i.test(body.error);
+    } catch { return false; }
+}
+
 // Fetches url and resolves to the ok Response, or null once it gives up.
-// Only failures that can clear on their own are retried: 429, 5xx and network
-// errors. Other 4xx responses and Retry-After waits over MAX_RETRY_AFTER_MS
-// fail at once. onRetry(n) fires as the nth retry request goes out.
+// Only failures that can clear on their own are retried: 429, 5xx, Arctic
+// timeouts (unless retryArcticTimeout is false) and network errors. Other 4xx
+// responses and Retry-After waits over MAX_RETRY_AFTER_MS fail at once.
+// onRetry(n) fires as the nth retry request goes out.
 export async function fetchWithBackoff(url, {
     init,
     retries = MAX_RETRIES,
+    retryArcticTimeout = true,
     fetcher = (...args) => fetch(...args),
     wait = sleep,
     now = Date.now,
@@ -56,6 +69,9 @@ export async function fetchWithBackoff(url, {
         if (res?.ok) return res;
         if (res && !retryable(res)) return null;
         if (init?.signal?.aborted || attempt >= retries) return null;
+        if (res && res.status !== 429 && res.status < 500
+            && !(retryArcticTimeout && await isArcticTimeout(res))) return null;
+        if (attempt >= retries) return null;
         const delay = retryAfterMs(res, now) ?? backoffDelayMs(attempt, random);
         if (delay > maxRetryAfterMs) return null;
         await wait(delay);

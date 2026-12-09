@@ -223,6 +223,18 @@
 <img id="changelog" src="/updatesnstuff.png" alt="Updates n Stuff" class="updates-title" />
 
 <div class="entry">
+    <div class="entry-title">Fewer "archive is busy" errors</div>
+    <div class="entry-date">12/7/2026</div>
+    <div class="entry-desc">When Arctic Shift is busy it sometimes turns a search away with a timeout that clears a moment later. That used to go straight to the "archive is busy" screen. The site now retries these like other busy responses, waiting a little longer each time, before showing it.</div>
+</div>
+
+<div class="entry">
+    <div class="entry-title">Search results show up much faster</div>
+    <div class="entry-date">12/7/2026</div>
+    <div class="entry-desc">Searches used to wait for both archives before showing anything, and PullPush often takes 10 to 30 seconds. Results from Arctic Shift now appear as soon as it answers, usually within a couple of seconds, and PullPush's results are added to the page when they arrive. A small "Still checking PullPush" note shows while that's happening.</div>
+</div>
+
+<div class="entry">
     <div class="entry-title">Fewer false "site is busy" warnings</div>
     <div class="entry-date">11/11/2026</div>
     <div class="entry-desc">The homepage no longer sends a test request to the archive as soon as it opens. That request used up part of your share of the archive's capacity before you had searched, and if it failed once, the "busy" warning appeared even when searching would have worked. Now the warning only appears when a real search fails, and the yellow warning bar on the homepage is gone.</div>
