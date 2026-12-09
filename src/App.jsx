@@ -2,6 +2,7 @@ import { useState, useCallback, useEffect, useMemo, useRef, Component } from "re
 import { normalizeUsername } from "./normalizeUsername.js";
 import { dynamicallyBlocked } from "./blocklist.js";
 import { createPostLookup, fetchWithBackoff } from "./postLookup.js";
+import { downloadJson, exportHistory } from "./historyExport.js";
 import { arcticFirst } from "./arcticFirst.js";
 
 // ─── API Config ───────────────────────────────────────────────────────────────
@@ -376,6 +377,16 @@ function getCommentImage(comment) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Retries with exponential backoff (see fetchWithBackoff), but only for
+// failures that can plausibly clear on their own: 429 rate limits, 5xx, and
+// network errors. Deterministic 4xx (404s, Arctic's 422 keyword rejection for
+// very active users) fail fast so fetchBoth can degrade to PullPush
+// immediately instead of stalling behind doomed retries.
+async function safeFetch(url, { retry = true, onRetry, signal, retries, retryStatuses, maxRetryAfterMs } = {}) {
+    const res = await fetchWithBackoff(url, {
+        init: { headers: { Accept: "application/json" }, signal },
+        retries: retry ? retries : 0,
+        retryStatuses,
+        maxRetryAfterMs,
 // failures that can plausibly clear on their own: 429 rate limits, 5xx,
 // Arctic's 422 "Timeout" under load, and network errors. Other 4xx (404s,
 // Arctic's 422 keyword rejection for very active users) fail fast so
@@ -390,7 +401,7 @@ async function safeFetch(url, { retry = true, onRetry, retryArcticTimeout } = {}
     if (!res) return { data: [], ok: false };
     try {
         const json = await res.json();
-        return { data: json?.data ?? [], ok: true };
+        return Array.isArray(json?.data) ? { data: json.data, ok: true } : { data: [], ok: false };
     } catch {
         return { data: [], ok: false };
     }
@@ -1837,6 +1848,79 @@ function usePaginatedFetch(type) {
     return { items, sources, loading, retrying, pullpushPending, error, page, arcticDown, reset, clear, goNext, goPrev };
 }
 
+function DownloadInfo({ username }) {
+    const [status, setStatus] = useState("");
+    const [error, setError] = useState("");
+    const [files, setFiles] = useState(null);
+    const request = useRef(null);
+
+    useEffect(() => () => request.current?.abort(), []);
+
+    async function prepare() {
+        if (request.current) return;
+        const controller = new AbortController();
+        const { signal } = controller;
+        request.current = controller;
+        setError("");
+        setFiles(null);
+        try {
+            const result = await exportHistory({
+                sources: ["arctic", "pullpush"],
+                pageSize: LIMIT,
+                checkAccess: async () => !(await isBlockedUser(username)),
+                fetchPage: async (source, type, before, signal) => {
+                    const url = new URL(buildUrls(username, type, { before })[source]);
+                    if (source === "pullpush") url.searchParams.set("size", LIMIT);
+                    const { data, ok } = await safeFetch(url.href, {
+                        signal,
+                        retries: 6,
+                        // Arctic Shift uses a 422 "Timeout. Maybe slow down a bit"
+                        // for its dynamic rate limit, especially while walking a
+                        // long history. Wait for X-RateLimit-Reset and retry.
+                        retryStatuses: [422, 429, 500, 502, 503, 504],
+                        maxRetryAfterMs: 120000,
+                        onRetry: () => setStatus(`Archive is busy. Waiting before retrying ${type}…`),
+                    });
+                    return ok ? data : null;
+                },
+                lookupPost,
+                signal,
+                onProgress: setStatus,
+            });
+            if (!signal.aborted) {
+                if (!result.posts.length && !result.comments.length) setError("No history is available to download.");
+                else setFiles(result);
+            }
+        } catch (err) {
+            if (!signal.aborted) setError(err.message || "Could not prepare the download. Please try again.");
+        } finally {
+            if (!signal.aborted) setStatus("");
+            controller.abort();
+            request.current = null;
+        }
+    }
+
+    const buttonClass = "px-3 py-1.5 rounded-sm border border-[#343536] text-[12px] font-medium text-[#d7dadc] hover:border-[#ff4500] disabled:opacity-50 transition-colors";
+    return (
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+            <button type="button" className={buttonClass} onClick={prepare} disabled={!!status}>Download Info</button>
+            {files && (
+                <>
+                    <button type="button" className={buttonClass} onClick={() => downloadJson(username, "posts", files.posts)}>
+                        Download Posts JSON ({files.posts.length})
+                    </button>
+                    <button type="button" className={buttonClass} onClick={() => downloadJson(username, "comments", files.comments)}>
+                        Download Comments JSON ({files.comments.length})
+                    </button>
+                </>
+            )}
+            <p role="status" className="text-[11px] text-[#818384]">
+                {status || error || (files?.partial ? "Some archive results were unavailable. These downloads may be incomplete." : "Exports available archive history without search filters.")}
+            </p>
+        </div>
+    );
+}
+
 // ─── Dino Game (shown during maintenance) ──────────────────────────────────────
 
 function DinoGame() {
@@ -2665,6 +2749,8 @@ export default function App() {
                             archive counts, which would both fire a network request
                             for a name we never look up and print the real totals. */}
                         {!initialLoading && !searchBlocked && <UserSummary key={query} query={query} />}
+
+                        {!initialLoading && query && <DownloadInfo key={query} username={query} />}
 
                         <div className="flex items-center border-b border-[#1c1c1d] mb-4">
                             <div className="flex flex-1">
