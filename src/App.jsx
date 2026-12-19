@@ -1,6 +1,7 @@
 import { useState, useCallback, useEffect, useMemo, useRef, Component } from "react";
 import { normalizeUsername } from "./normalizeUsername.js";
-import { dynamicallyBlocked } from "./blocklist.js";
+import { blocklist } from "./blocklist.js";
+import { hiddenItemFilter, hidePageItems } from "./hiddenItems.js";
 import { createPostLookup, fetchWithBackoff } from "./postLookup.js";
 import { arcticFirst } from "./arcticFirst.js";
 
@@ -211,7 +212,7 @@ async function isBlockedUser(name) {
     if (!norm) return false;
     const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(norm));
     const hex = [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
-    return BLOCKED_HASHES.includes(hex) || await dynamicallyBlocked(hex);
+    return BLOCKED_HASHES.includes(hex) || await blocklist.isBlocked(hex);
 }
 
 function buildUrls(username, type, pagination = {}, dateFilters = {}) {
@@ -485,14 +486,20 @@ function ratioSeries(numeratorSeries, denominatorSeries) {
 // with PullPush merged in; see arcticFirst.
 async function fetchBoth(username, type, pagination = {}, dateFilters = {}, { onRetry } = {}) {
     // Recheck on pagination too; a removal may have been approved since search.
-    if (await isBlockedUser(username)) return { items: [], sources: [], arcticDown: false, rest: null };
+    if (await isBlockedUser(username)) return { items: [], count: 0, bounds: null, sources: [], arcticDown: false, rest: null };
+    // Read now, from the same response as the check above, so a slow PullPush merge costs no second read.
+    const visible = await hiddenItemFilter(type);
     const { arctic, pullpush } = buildUrls(username, type, pagination, dateFilters);
     // A keyword search Arctic refuses for a very active user is not retried;
     // it degrades to PullPush.
     const arcticRequest = safeFetch(arctic, { onRetry, retryArcticTimeout: !dateFilters.keywords });
     const pullpushRequest = safeFetch(pullpush, { onRetry });
-    return arcticFirst(arcticRequest, pullpushRequest, (arcticRes, pullpushRes) =>
+    const { rest, ...page } = await arcticFirst(arcticRequest, pullpushRequest, (arcticRes, pullpushRes) =>
         mergeArchives(type, dateFilters, arcticRes, pullpushRes));
+    return {
+        ...await hidePageItems(page, visible),
+        rest: rest && rest.then((merged) => hidePageItems(merged, visible)),
+    };
 }
 
 function mergeArchives(type, dateFilters, arcticRes, pullpushRes) {
@@ -727,14 +734,17 @@ function PostCard({ post, embedded = false }) {
     async function handleLoadComments() {
         if (commentsLoading) return;
         setCommentsLoading(true);
-        const { data } = await safeFetch(`${ARCTIC}/api/comments/tree?link_id=t3_${post.id}&limit=25`);
+        const [{ data }, visible] = await Promise.all([
+            safeFetch(`${ARCTIC}/api/comments/tree?link_id=t3_${post.id}&limit=25`),
+            hiddenItemFilter("comments"),
+        ]);
         const list = [];
         let more = null;
         for (const item of data) {
             if (item.kind === "t1")        list.push(item.data);
             else if (item.kind === "more") more = item.data?.count ?? null;
         }
-        setComments(list);
+        setComments(await visible(list));
         setMoreComments(more);
         setCommentsOpen(true);
         setCommentsLoading(false);
@@ -904,8 +914,13 @@ function ParentChain({ parentId }) {
     async function handleLoad() {
         if (loading || comment) return;
         setLoading(true);
-        const { data } = await safeFetch(`${ARCTIC}/api/comments/ids?ids=${parentId}`);
-        if (data[0]) setComment(data[0]);
+        const [{ data }, visible] = await Promise.all([
+            safeFetch(`${ARCTIC}/api/comments/ids?ids=${parentId}`),
+            hiddenItemFilter("comments"),
+        ]);
+        // A hidden parent looks like one the archive does not have.
+        const [parent] = await visible(data);
+        if (parent) setComment(parent);
         setLoading(false);
     }
 
@@ -979,17 +994,19 @@ function CommentCard({ comment, isNested = false, skipPostLoad = false }) {
     useEffect(() => {
         if (!threadId || isNested || skipPostLoad) return;
         let cancelled = false;
-        lookupPost(threadId)
-            .then((found) => { if (!cancelled && found) setPost(found); });
+        Promise.all([lookupPost(threadId), hiddenItemFilter("posts")])
+            .then(([found, visible]) => (found ? visible([found]) : []))
+            .then(([shown]) => { if (!cancelled && shown) setPost(shown); });
         return () => { cancelled = true; };
     }, [threadId, isNested, skipPostLoad]);
 
     async function handleLoadReplies() {
         if (!comment.link_id || repliesLoading) return;
         setRepliesLoading(true);
-        const { data } = await safeFetch(
-            `${ARCTIC}/api/comments/tree?link_id=${comment.link_id}&parent_id=t1_${comment.id}&limit=25`
-        );
+        const [{ data }, visible] = await Promise.all([
+            safeFetch(`${ARCTIC}/api/comments/tree?link_id=${comment.link_id}&parent_id=t1_${comment.id}&limit=25`),
+            hiddenItemFilter("comments"),
+        ]);
         // The response contains the parent comment at the top level;
         // its direct children are nested in replies.data.children
         const parentItem = data.find(item => item.kind === "t1" && item.data?.id === comment.id);
@@ -1000,7 +1017,7 @@ function CommentCard({ comment, isNested = false, skipPostLoad = false }) {
             if (c.kind === "t1")        children.push(c.data);
             else if (c.kind === "more") more = c.data?.count ?? null;
         }
-        setReplies(children);
+        setReplies(await visible(children));
         setMoreCount(more);
         setRepliesLoading(false);
     }
@@ -1704,10 +1721,10 @@ function GlobalChartsPanel({ compact }) {
     );
 }
 
-const pageBounds = (items) => ({ firstUtc: items[0].created_utc, lastUtc: items[items.length - 1].created_utc });
-
 function usePaginatedFetch(type) {
     const [items, setItems] = useState([]);
+    // Items on the page before hidden ones are removed; paging depends on this.
+    const [count, setCount] = useState(0);
     const [sources, setSources] = useState([]);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState(null);
@@ -1727,17 +1744,19 @@ function usePaginatedFetch(type) {
     // different search.
     const seqRef = useRef(0);
 
-    // onItems receives the page's items each time they render: once with
-    // Arctic's results and again when PullPush merges in. Resolves false when
-    // a newer request superseded this one before anything rendered.
-    const _fetch = useCallback(async (username, pagination, filters, onItems) => {
+    // onPage receives the page's time bounds, or null for an empty page, each
+    // time it renders: once with Arctic's results and again when PullPush merges
+    // in. Resolves false when a newer request superseded this one before
+    // anything rendered.
+    const _fetch = useCallback(async (username, pagination, filters, onPage) => {
         const seq = ++seqRef.current;
         const isLatest = () => seq === seqRef.current;
-        const show = ({ items: data, sources: srcs, arcticDown: down }) => {
+        const show = ({ items: data, count: total, bounds, sources: srcs, arcticDown: down }) => {
             setItems(data);
+            setCount(total);
             setSources(srcs);
             setArcticDown(down);
-            onItems(data);
+            onPage(bounds);
         };
         const settle = () => {
             if (!isLatest()) return;
@@ -1766,7 +1785,8 @@ function usePaginatedFetch(type) {
             if (!isLatest()) return false;
             setError(err.message);
             setItems([]);
-            onItems([]);
+            setCount(0);
+            onPage(null);
             return true;
         } finally {
             if (isLatest()) setLoading(false);
@@ -1778,8 +1798,8 @@ function usePaginatedFetch(type) {
         setPage(1);
         setPageStack([]);
         setStoredFilters(filters);
-        await _fetch(username, {}, filters, (data) => {
-            if (data.length > 0) setPageStack([pageBounds(data)]);
+        await _fetch(username, {}, filters, (bounds) => {
+            if (bounds) setPageStack([bounds]);
         });
     }, [_fetch]);
 
@@ -1787,12 +1807,12 @@ function usePaginatedFetch(type) {
         const current = pageStack[pageStack.length - 1];
         if (!current) return;
         let added = false;
-        const shown = await _fetch(username, { before: current.lastUtc }, storedFilters, (data) => {
-            if (data.length === 0) return;
+        const shown = await _fetch(username, { before: current.lastUtc }, storedFilters, (bounds) => {
+            if (!bounds) return;
             // A PullPush merge replaces the entry Arctic's results added. Read
             // `added` now; React may run the updater after it changes.
             const replace = added;
-            setPageStack((prev) => [...(replace ? prev.slice(0, -1) : prev), pageBounds(data)]);
+            setPageStack((prev) => [...(replace ? prev.slice(0, -1) : prev), bounds]);
             if (!replace) setPage((p) => p + 1);
             added = true;
         });
@@ -1802,11 +1822,12 @@ function usePaginatedFetch(type) {
     const goPrev = useCallback(async (username) => {
         if (pageStack.length <= 1) return;
         const newStack = pageStack.slice(0, -1);
+        // The page being returned to starts where the one before it ends.
         const prevEntry = newStack[newStack.length - 2];
         let moved = false;
-        const shown = await _fetch(username, prevEntry ? { after: prevEntry.firstUtc } : {}, storedFilters, (data) => {
+        const shown = await _fetch(username, prevEntry ? { before: prevEntry.lastUtc } : {}, storedFilters, (bounds) => {
             const stack = [...newStack];
-            if (data.length > 0) stack[stack.length - 1] = pageBounds(data);
+            if (bounds) stack[stack.length - 1] = bounds;
             setPageStack(stack);
             if (!moved) setPage((p) => p - 1);
             moved = true;
@@ -1823,6 +1844,7 @@ function usePaginatedFetch(type) {
         // cannot land under a blocked name.
         seqRef.current++;
         setItems([]);
+        setCount(0);
         setSources([]);
         setError(null);
         setLoading(false);
@@ -1834,7 +1856,11 @@ function usePaginatedFetch(type) {
         setArcticDown(false);
     }, []);
 
-    return { items, sources, loading, retrying, pullpushPending, error, page, arcticDown, reset, clear, goNext, goPrev };
+    const hasNext = count >= LIMIT;
+    // Every item on this page is hidden, but there are other pages to move to.
+    const allHidden = items.length === 0 && count > 0 && (hasNext || page > 1);
+
+    return { items, hasNext, allHidden, sources, loading, retrying, pullpushPending, error, page, arcticDown, reset, clear, goNext, goPrev };
 }
 
 // ─── Dino Game (shown during maintenance) ──────────────────────────────────────
@@ -2293,6 +2319,16 @@ export default function App() {
     const active = activeTab === "posts" ? posts : comments;
     const allSources = [...new Set([...posts.sources, ...comments.sources])];
     const pullpushPending = posts.pullpushPending || comments.pullpushPending;
+    const pagination = (
+        <Pagination
+            page={active.page}
+            hasPrev={active.page > 1}
+            hasNext={active.hasNext}
+            onPrev={() => active.goPrev(query)}
+            onNext={() => active.goNext(query)}
+            loading={active.loading}
+        />
+    );
 
     return (
         <div className="min-h-screen min-h-svh flex flex-col bg-[#0d0d0d] text-[#d7dadc]" style={{ fontFamily: "'Sora', sans-serif" }}>
@@ -2672,7 +2708,7 @@ export default function App() {
                                     <TabBtn key={tab}
                                             label={tab.charAt(0).toUpperCase() + tab.slice(1)}
                                             count={tab === "posts" ? posts.items.length : comments.items.length}
-                                            countIsPlus={tab === "posts" ? posts.items.length >= LIMIT : comments.items.length >= LIMIT}
+                                            countIsPlus={tab === "posts" ? posts.hasNext : comments.hasNext}
                                             active={activeTab === tab}
                                             onClick={() => setActiveTab(tab)} />
                                 ))}
@@ -2687,7 +2723,7 @@ export default function App() {
                                         <span className="text-[11px] text-[#818384]">
                                             {active.loading ? <IconSpinner /> : `Page ${active.page}`}
                                         </span>
-                                        <button onClick={() => active.goNext(query)} disabled={active.items.length < LIMIT || active.loading} aria-label="Next page"
+                                        <button onClick={() => active.goNext(query)} disabled={!active.hasNext || active.loading} aria-label="Next page"
                                                 className="flex items-center justify-center w-7 h-7 rounded-sm border border-[#343536] hover:border-[#818384] text-[#d7dadc] transition-colors disabled:opacity-30 disabled:cursor-not-allowed">
                                             <IconChevronRight />
                                         </button>
@@ -2731,6 +2767,11 @@ export default function App() {
                             </div>
                         ) : active.error ? (
                             <ErrorState message={active.error} onRetry={handleRetry} />
+                        ) : active.allHidden ? (
+                            <>
+                                <p className="text-sm text-center py-16 text-[#818384]">Nothing to show on this page.</p>
+                                {pagination}
+                            </>
                         ) : active.items.length === 0 ? (
                             <EmptyState
                                 tab={activeTab}
@@ -2756,14 +2797,7 @@ export default function App() {
                                             </CardBoundary>
                                         ))}
                                 </div>
-                                <Pagination
-                                    page={active.page}
-                                    hasPrev={active.page > 1}
-                                    hasNext={active.items.length >= LIMIT}
-                                    onPrev={() => active.goPrev(query)}
-                                    onNext={() => active.goNext(query)}
-                                    loading={active.loading}
-                                />
+                                {pagination}
                             </>
                         )}
                     </div>

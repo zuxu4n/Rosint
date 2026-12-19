@@ -30,7 +30,7 @@ test('www searches redirect to the canonical origin allowed by the removal servi
 test('public search fetches hashes without sending usernames or credentials and observes approval undo', async () => {
     let blocked = true, clock = 0;
     const calls = [];
-    const check = createBlocklistClient({ origin, now: () => clock, fetcher: async (url, options) => {
+    const { isBlocked: check } = createBlocklistClient({ origin, now: () => clock, fetcher: async (url, options) => {
         calls.push(url);
         assert.equal(options.credentials, 'omit');
         assert.equal(options.cache, 'no-store');
@@ -46,7 +46,7 @@ test('public search fetches hashes without sending usernames or credentials and 
 
 test('one blocklist response serves a search and its pagination within the reuse window', async () => {
     let clock = 0, blocklistReads = 0, hashes = [];
-    const check = createBlocklistClient({ origin, now: () => clock, fetcher: async url => {
+    const { isBlocked: check } = createBlocklistClient({ origin, now: () => clock, fetcher: async url => {
         if (url.endsWith('/config')) return Response.json({ featuresEnabled: true });
         blocklistReads++;
         return Response.json({ hashes });
@@ -64,7 +64,7 @@ test('one blocklist response serves a search and its pagination within the reuse
 
 test('a failed blocklist read fails closed and is retried on the next check', async () => {
     let failures = 1, blocklistReads = 0;
-    const check = createBlocklistClient({ origin, now: () => 0, fetcher: async url => {
+    const { isBlocked: check } = createBlocklistClient({ origin, now: () => 0, fetcher: async url => {
         if (url.endsWith('/config')) return Response.json({ featuresEnabled: true });
         blocklistReads++;
         if (failures-- > 0) return Response.json({ error: 'Unavailable' }, { status: 503 });
@@ -83,22 +83,22 @@ test('unavailable or malformed removal-service responses fail closed', async () 
         async () => Response.json({}),
         async url => Response.json(url.endsWith('/config') ? { featuresEnabled: true } : { hashes: ['invalid'] }),
     ]) {
-        assert.equal(await createBlocklistClient({ origin, fetcher })(hash), true);
+        assert.equal(await createBlocklistClient({ origin, fetcher }).isBlocked(hash), true);
     }
 });
 
 test('plain local search works without a service and a disabled service skips dynamic checks', async () => {
-    const local = createBlocklistClient({ origin: '', fetcher: async () => { throw new Error('Must not fetch'); } });
+    const { isBlocked: local } = createBlocklistClient({ origin: '', fetcher: async () => { throw new Error('Must not fetch'); } });
     assert.equal(await local(hash), false);
     let calls = 0;
-    const disabled = createBlocklistClient({ origin, fetcher: async () => { calls++; return Response.json({ featuresEnabled: false }); } });
+    const { isBlocked: disabled } = createBlocklistClient({ origin, fetcher: async () => { calls++; return Response.json({ featuresEnabled: false }); } });
     assert.equal(await disabled(hash), false);
     assert.equal(calls, 1);
 });
 
 test('concurrent search checks share in-flight requests and recover after an outage', async () => {
     let online = false, calls = 0;
-    const check = createBlocklistClient({ origin, fetcher: async url => {
+    const { isBlocked: check } = createBlocklistClient({ origin, fetcher: async url => {
         calls++;
         if (!online) throw new Error('Offline');
         return Response.json(url.endsWith('/config') ? { featuresEnabled: true } : { hashes: [] });

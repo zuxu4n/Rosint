@@ -12,6 +12,7 @@ https://github.com/user-attachments/assets/6967e195-7de8-42cf-8429-34ae6281db51
 - Posts and comments, date/subreddit/keyword filters, deleted-content filters, and post NSFW controls.
 - Timestamp pagination and anonymous search.
 - Static hashed restrictions plus current approved restrictions fetched from the separate removal service.
+- Individually hidden posts and comments are left out of results, parent posts, parent comments, comment threads, and replies.
 
 ## Repositories and hosting
 
@@ -41,7 +42,7 @@ Plain local search works without a removal backend. To test dynamic restrictions
 | Command | Purpose |
 | --- | --- |
 | `npm run dev` | Search preview |
-| `npm test` | Restriction client, outage handling, redirects, and public proxy checks |
+| `npm test` | Restriction client, hidden items, outage handling, redirects, and public proxy checks |
 | `npm run lint` | JavaScript/JSX checks |
 | `npm run build` | Build public frontend |
 | `npm run deploy:check` | Bundle public Worker without publishing |

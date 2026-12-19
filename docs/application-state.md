@@ -8,6 +8,8 @@ The sibling checkout is `../rosint-removal`. Its `docs/application-state.md` con
 
 `src/blocklist.js` reads the service config and active hash list from `https://removal.rosint.dev`. Only hashes are exchanged; archive queries still run directly in the browser. Reads omit credentials and use no-store caching. Restrictions are checked before each search and pagination request; one successful blocklist response is reused for up to 30 seconds, so a search and its pagination normally cost one service request. Outages and invalid responses fail closed and are never reused. Static/CLI blocks stay independent of request approval undo.
 
+The same response lists hidden posts and comments in `items`, as the SHA-256 of each fullname (`t3_` for posts, `t1_` for comments). `src/hiddenItems.js` hashes archive items and drops matches wherever they can appear: search results, a post's comments, the parent post and parent comments of a comment card, and loaded replies. A response without `items` hides nothing; a malformed list fails closed like malformed hashes. Paging uses the page as it was before hiding, so a full page still has a next page, and a page whose items are all hidden shows only the page controls. The account summary's totals come from Arctic Shift and still count hidden items.
+
 The service allows CORS for GET `/api/config` and `/api/blocklist` from its exact `SEARCH_ORIGIN`, normally `https://rosint.dev`. Admin endpoints and public POST intake are not enabled for cross-origin access. Intake must originate from the removal service itself.
 
 Legacy `/removal` and `/admin` URLs redirect to the service. The public Worker retains only public config/blocklist proxies for older frontend clients. Its other `/api/*` paths return 404.
