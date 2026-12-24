@@ -4,6 +4,10 @@ import { blocklist } from "./blocklist.js";
 import { hiddenItemFilter, hidePageItems } from "./hiddenItems.js";
 import { createPostLookup, fetchWithBackoff } from "./postLookup.js";
 import { arcticFirst } from "./arcticFirst.js";
+import DowntimeNotice from "./DowntimeNotice.jsx";
+
+// Set to false once the site is back up to stop showing the downtime popup.
+const SITE_DOWN = true;
 
 // ─── API Config ───────────────────────────────────────────────────────────────
 
@@ -2424,6 +2428,8 @@ export default function App() {
                     .back-arrow-svg { animation: none; }
                 }
             `}</style>
+
+            {SITE_DOWN && <DowntimeNotice />}
 
             <header className="border-b border-[#1c1c1d] bg-[#0d0d0d] sticky top-0 z-20">
                 <div className="max-w-3xl mx-auto px-4 py-3 flex items-center gap-3">
