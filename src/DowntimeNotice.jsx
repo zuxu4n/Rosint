@@ -18,9 +18,10 @@ export default function DowntimeNotice() {
             aria-describedby="downtime-message"
             className="m-auto w-[calc(100%-2rem)] max-w-sm rounded-lg border border-[#343536] bg-[#1a1a1b] p-6 text-center text-[#d7dadc] shadow-lg shadow-black/40 backdrop:bg-black/70"
         >
-            <h2 id="downtime-title" className="text-lg font-semibold text-white">Rosint is temporarily down</h2>
-            <p id="downtime-message" className="mt-2 text-sm text-[#cccccc]">
-                The site will not be working for a bit. Please check back later.
+            <h2 id="downtime-title" className="text-balance text-lg font-semibold text-white">Rosint is temporarily down</h2>
+            <p id="downtime-message" className="mt-2 text-balance text-sm text-[#cccccc]">
+                A recent Reddit update broke the archiving that Rosint relies on, so
+                searches won&apos;t work for now. Hopefully it will be back in a couple of days.
             </p>
             <form method="dialog" className="mt-5">
                 <button
