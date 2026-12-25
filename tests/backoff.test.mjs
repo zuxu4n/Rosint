@@ -63,6 +63,23 @@ test('a Retry-After over 60s fails at once', async () => {
     assert.deepEqual(waits, []);
 });
 
+test('422 is retried only when opted in and waits for the rate-limit reset', async () => {
+    const first = setup({ status: 422, headers: { 'X-RateLimit-Reset': '5' } }, { status: 200 });
+    assert.equal(await fetchWithBackoff(url, first.options), null);
+    assert.equal(first.calls.length, 1);
+    assert.deepEqual(first.waits, []);
+
+    const retry = setup({ status: 422, headers: { 'X-RateLimit-Reset': '5' } }, { status: 200 });
+    const res = await fetchWithBackoff(url, {
+        ...retry.options,
+        retryStatuses: [422],
+        maxRetryAfterMs: 120000,
+    });
+    assert.equal(res.status, 200);
+    assert.equal(retry.calls.length, 2);
+    assert.deepEqual(retry.waits, [5000]);
+});
+
 test('a 404 fails at once without retrying', async () => {
     const { options, calls, waits, retries } = setup({ status: 404 }, { status: 200 });
     assert.equal(await fetchWithBackoff(url, options), null);
