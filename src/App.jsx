@@ -3,11 +3,11 @@ import { normalizeUsername } from "./normalizeUsername.js";
 import { blocklist } from "./blocklist.js";
 import { hiddenItemFilter, hidePageItems } from "./hiddenItems.js";
 import { createPostLookup, fetchWithBackoff } from "./postLookup.js";
-import { arcticFirst } from "./arcticFirst.js";
+import { firstArchive } from "./firstArchive.js";
 import DowntimeNotice from "./DowntimeNotice.jsx";
 
-// Set to false once the site is back up to stop showing the downtime popup.
-const SITE_DOWN = true;
+// Set to false once Arctic Shift is back up to stop showing the downtime popup.
+const ARCTIC_OFFLINE = true;
 
 // ─── API Config ───────────────────────────────────────────────────────────────
 
@@ -486,11 +486,11 @@ function ratioSeries(numeratorSeries, denominatorSeries) {
         .filter(Boolean);
 }
 
-// Resolves with the page as soon as Arctic answers. `rest`, when set, resolves
-// with PullPush merged in; see arcticFirst.
+// Resolves with the page as soon as one archive answers. `rest`, when set,
+// resolves with the other archive merged in; see firstArchive.
 async function fetchBoth(username, type, pagination = {}, dateFilters = {}, { onRetry } = {}) {
     // Recheck on pagination too; a removal may have been approved since search.
-    if (await isBlockedUser(username)) return { items: [], count: 0, bounds: null, sources: [], arcticDown: false, rest: null };
+    if (await isBlockedUser(username)) return { items: [], count: 0, bounds: null, sources: [], arcticDown: false, rest: null, waitingFor: null };
     // Read now, from the same response as the check above, so a slow PullPush merge costs no second read.
     const visible = await hiddenItemFilter(type);
     const { arctic, pullpush } = buildUrls(username, type, pagination, dateFilters);
@@ -498,7 +498,7 @@ async function fetchBoth(username, type, pagination = {}, dateFilters = {}, { on
     // it degrades to PullPush.
     const arcticRequest = safeFetch(arctic, { onRetry, retryArcticTimeout: !dateFilters.keywords });
     const pullpushRequest = safeFetch(pullpush, { onRetry });
-    const { rest, ...page } = await arcticFirst(arcticRequest, pullpushRequest, (arcticRes, pullpushRes) =>
+    const { rest, ...page } = await firstArchive(arcticRequest, pullpushRequest, (arcticRes, pullpushRes) =>
         mergeArchives(type, dateFilters, arcticRes, pullpushRes));
     return {
         ...await hidePageItems(page, visible),
@@ -539,8 +539,14 @@ function mergeArchives(type, dateFilters, arcticRes, pullpushRes) {
 
     result.sort((a, b) => b.created_utc - a.created_utc);
     // A failed keyword search on Arctic (rejected for very active users) is
-    // not an outage — degrade to PullPush-only instead of the maintenance screen.
-    return { items: result, sources, arcticDown: !arcticRes.ok && !dateFilters.keywords };
+    // not an outage, and neither is an Arctic request that is still running.
+    // `failed` means neither archive answered, so an empty page is not "no results".
+    return {
+        items: result,
+        sources,
+        arcticDown: !arcticRes.ok && !arcticRes.pending && !dateFilters.keywords,
+        failed: !arcticRes.ok && !pullpushRes.ok,
+    };
 }
 
 // ─── Icons ────────────────────────────────────────────────────────────────────
@@ -1738,24 +1744,26 @@ function usePaginatedFetch(type) {
     const [arcticDown, setArcticDown] = useState(false);
     // True once safeFetch has started retrying the current request.
     const [retrying, setRetrying] = useState(false);
-    // Arctic's results are on screen and PullPush's have not merged in yet.
-    const [pullpushPending, setPullpushPending] = useState(false);
+    // Name of the archive whose results have not merged in yet, while the
+    // other archive's are on screen.
+    const [waitingFor, setWaitingFor] = useState(null);
 
     // Guards against a slow response landing after a newer request has already
     // rendered: only the latest call may write state. The backoff in safeFetch
-    // can hold a request open for 10s+, and a PullPush merge can land 30s after
-    // Arctic's results, which is plenty of time for the user to have started a
-    // different search.
+    // can hold a request open for 10s+, and the second archive's merge can land
+    // 30s after the first one's results, which is plenty of time for the user
+    // to have started a different search.
     const seqRef = useRef(0);
 
     // onPage receives the page's time bounds, or null for an empty page, each
-    // time it renders: once with Arctic's results and again when PullPush merges
-    // in. Resolves false when a newer request superseded this one before
+    // time it renders: once with the first archive's results and again when the
+    // other one merges in. Resolves false when a newer request superseded this one before
     // anything rendered.
     const _fetch = useCallback(async (username, pagination, filters, onPage) => {
         const seq = ++seqRef.current;
         const isLatest = () => seq === seqRef.current;
-        const show = ({ items: data, count: total, bounds, sources: srcs, arcticDown: down }) => {
+        const show = ({ items: data, count: total, bounds, sources: srcs, arcticDown: down, failed }) => {
+            if (failed) setError("Neither archive answered.");
             setItems(data);
             setCount(total);
             setSources(srcs);
@@ -1764,12 +1772,12 @@ function usePaginatedFetch(type) {
         };
         const settle = () => {
             if (!isLatest()) return;
-            setPullpushPending(false);
+            setWaitingFor(null);
             setRetrying(false);
         };
         setLoading(true);
         setRetrying(false);
-        setPullpushPending(false);
+        setWaitingFor(null);
         setError(null);
         const onRetry = () => { if (isLatest()) setRetrying(true); };
         let rest = null;
@@ -1779,9 +1787,9 @@ function usePaginatedFetch(type) {
             show(result);
             if (result.rest) {
                 rest = result.rest;
-                setPullpushPending(true);
+                setWaitingFor(result.waitingFor);
                 rest.then((merged) => { if (isLatest()) show(merged); })
-                    .catch(() => { /* keep Arctic's results */ })
+                    .catch(() => { /* keep the first archive's results */ })
                     .finally(settle);
             }
             return true;
@@ -1813,7 +1821,7 @@ function usePaginatedFetch(type) {
         let added = false;
         const shown = await _fetch(username, { before: current.lastUtc }, storedFilters, (bounds) => {
             if (!bounds) return;
-            // A PullPush merge replaces the entry Arctic's results added. Read
+            // The second archive's merge replaces the entry the first one added. Read
             // `added` now; React may run the updater after it changes.
             const replace = added;
             setPageStack((prev) => [...(replace ? prev.slice(0, -1) : prev), bounds]);
@@ -1844,8 +1852,8 @@ function usePaginatedFetch(type) {
     // going out — a request would both leak the lookup and let a caller infer the
     // block from the response.
     const clear = useCallback(() => {
-        // Drop requests still in flight, so an earlier search's PullPush merge
-        // cannot land under a blocked name.
+        // Drop requests still in flight, so an earlier search's second archive
+        // cannot merge in under a blocked name.
         seqRef.current++;
         setItems([]);
         setCount(0);
@@ -1853,7 +1861,7 @@ function usePaginatedFetch(type) {
         setError(null);
         setLoading(false);
         setRetrying(false);
-        setPullpushPending(false);
+        setWaitingFor(null);
         setPage(1);
         setPageStack([]);
         setStoredFilters({});
@@ -1864,7 +1872,7 @@ function usePaginatedFetch(type) {
     // Every item on this page is hidden, but there are other pages to move to.
     const allHidden = items.length === 0 && count > 0 && (hasNext || page > 1);
 
-    return { items, hasNext, allHidden, sources, loading, retrying, pullpushPending, error, page, arcticDown, reset, clear, goNext, goPrev };
+    return { items, hasNext, allHidden, sources, loading, retrying, waitingFor, error, page, arcticDown, reset, clear, goNext, goPrev };
 }
 
 // ─── Dino Game (shown during maintenance) ──────────────────────────────────────
@@ -2171,7 +2179,11 @@ export default function App() {
     const posts = usePaginatedFetch("posts");
     const comments = usePaginatedFetch("comments");
 
-    const arcticIsDown = dinoForced || posts.arcticDown || comments.arcticDown;
+    // With Arctic Shift down, whatever PullPush has still renders. The outage
+    // screen is for when a search has finished with nothing to show.
+    const arcticFailed = posts.arcticDown || comments.arcticDown;
+    const nothingToShow = [posts, comments].every((tab) => tab.items.length === 0 && !tab.loading);
+    const arcticIsDown = dinoForced || (arcticFailed && nothingToShow);
 
     // Outage state comes only from real searches. There is deliberately no
     // health ping on page load: it spent one of each visitor's Arctic Shift
@@ -2322,7 +2334,7 @@ export default function App() {
 
     const active = activeTab === "posts" ? posts : comments;
     const allSources = [...new Set([...posts.sources, ...comments.sources])];
-    const pullpushPending = posts.pullpushPending || comments.pullpushPending;
+    const waitingFor = posts.waitingFor || comments.waitingFor;
     const pagination = (
         <Pagination
             page={active.page}
@@ -2429,7 +2441,7 @@ export default function App() {
                 }
             `}</style>
 
-            {SITE_DOWN && <DowntimeNotice />}
+            {ARCTIC_OFFLINE && <DowntimeNotice />}
 
             <header className="border-b border-[#1c1c1d] bg-[#0d0d0d] sticky top-0 z-20">
                 <div className="max-w-3xl mx-auto px-4 py-3 flex items-center gap-3">
@@ -2634,8 +2646,10 @@ export default function App() {
                                         <p className="text-[#818384] mt-0.5">in <span className="text-[#ff4500] font-medium">r/{appliedSubreddit}</span></p>
                                     )}
                                     {/* Kept mounted (empty) so screen readers announce the note. */}
-                                    <p role="status" className={`text-[11px] text-[#818384] ${pullpushPending ? "mt-0.5" : ""}`}>
-                                        {pullpushPending && "Still checking PullPush…"}
+                                    <p role="status" className={`text-[11px] text-[#818384] ${waitingFor || arcticFailed ? "mt-0.5" : ""}`}>
+                                        {waitingFor
+                                            ? `Still checking ${waitingFor}…`
+                                            : arcticFailed && "Arctic Shift isn't answering, so recent activity may be missing."}
                                     </p>
                                 </div>
                                 <button
@@ -2760,8 +2774,8 @@ export default function App() {
                             </div>
                         )}
 
-                        {/* An empty page waits for PullPush rather than flashing "no results". */}
-                        {initialLoading || active.loading || (active.pullpushPending && active.items.length === 0) ? (
+                        {/* An empty page waits for the other archive rather than flashing "no results". */}
+                        {initialLoading || active.loading || (active.waitingFor && active.items.length === 0) ? (
                             <div className="flex items-center justify-center py-20 gap-3 text-[#818384]">
                                 <IconSpinner />
                                 <div className="flex flex-col">
