@@ -29,10 +29,10 @@ export default function DowntimeNotice() {
                 A recent Reddit update broke the archiving that Rosint relies on, so
                 searches won&apos;t work for now. Hopefully it will be back in a couple of days.
             </p>
-            <aside aria-label="Sponsored" className="mt-3 rounded-md border border-[#343536] bg-[#0f0f10] px-3 py-3 sm:mt-4 sm:px-4">
-                <p className="text-xs text-[#a8aaab]">Sponsored</p>
+            <aside aria-label="Sponsored by EveryInfra" className="mt-3 rounded-md border border-[#343536] bg-[#0f0f10] px-3 py-3 sm:mt-4 sm:px-4">
+                <p className="text-xs text-[#a8aaab]">Sponsored by EveryInfra</p>
                 <p className="mt-1 text-balance text-sm text-[#d7dadc]">
-                    Building with Reddit data? Read live public posts, comments, and profiles.
+                    Can&apos;t wait? You can still look up a Reddit user&apos;s public posts and comments.
                 </p>
                 <a
                     href={SPONSOR_URL}
@@ -40,7 +40,7 @@ export default function DowntimeNotice() {
                     rel="sponsored noopener noreferrer"
                     className="mt-2.5 block rounded bg-[#d7dadc] px-3 py-2 text-sm font-medium text-[#1a1a1b] transition-colors hover:bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-[#0f0f10]"
                 >
-                    Try EveryInfra&apos;s Reddit API
+                    Try EveryInfra
                 </a>
             </aside>
             <NotifySignup />
