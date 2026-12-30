@@ -1,6 +1,8 @@
 import { useEffect, useRef } from "react";
 import NotifySignup from "./NotifySignup.jsx";
 
+const REFERRAL_URL = "https://everyinfra.com/en/reddit-api?ref=o2-rosint-w1-1230";
+
 // Popup shown on every page load while the site is down. A native modal
 // <dialog> handles the focus trap, Escape, and blocking the page behind it.
 export default function DowntimeNotice() {
@@ -26,6 +28,12 @@ export default function DowntimeNotice() {
             <p id="downtime-message" className="mt-2 text-balance text-sm text-[#cccccc]">
                 A recent Reddit update broke the archiving that Rosint relies on, so
                 searches won&apos;t work for now. Hopefully it will be back in a couple of days.
+            </p>
+            <p className="mt-3 text-balance text-sm text-[#cccccc]">
+                Building something with Reddit data?{" "}
+                <a href={REFERRAL_URL} target="_blank" rel="sponsored noopener noreferrer" className="font-medium text-[#ff4500] underline hover:text-[#ff8a5c]">EveryInfra&apos;s Reddit API</a>
+                {" "}reads live public posts, comments, and profiles.{" "}
+                <span className="whitespace-nowrap text-xs text-[#818384]">(referral link)</span>
             </p>
             <NotifySignup />
             <form method="dialog" className="mt-5">
