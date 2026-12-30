@@ -31,7 +31,7 @@ export default function NotifySignup() {
     }
 
     return (
-        <div className="mt-5 border-t border-[#343536] pt-5">
+        <div className="mt-3 border-t border-[#343536] pt-3 sm:mt-5 sm:pt-5">
             {status !== "done" && (
                 <form onSubmit={handleSubmit}>
                     <label htmlFor="notify-email" className="text-sm font-medium text-white">Tell me when Rosint is back</label>
