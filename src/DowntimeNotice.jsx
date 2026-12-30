@@ -1,12 +1,16 @@
 import { useEffect, useRef } from "react";
+import NotifySignup from "./NotifySignup.jsx";
 
 // Popup shown on every page load while the site is down. A native modal
 // <dialog> handles the focus trap, Escape, and blocking the page behind it.
 export default function DowntimeNotice() {
     const dialogRef = useRef(null);
+    const closeRef = useRef(null);
 
     useEffect(() => {
         const dialog = dialogRef.current;
+        // Otherwise the email field gets focus and phones open the keyboard.
+        closeRef.current.autofocus = true;
         dialog.showModal();
         return () => dialog.close();
     }, []);
@@ -23,10 +27,12 @@ export default function DowntimeNotice() {
                 A recent Reddit update broke the archiving that Rosint relies on, so
                 searches won&apos;t work for now. Hopefully it will be back in a couple of days.
             </p>
+            <NotifySignup />
             <form method="dialog" className="mt-5">
                 <button
+                    ref={closeRef}
                     type="submit"
-                    className="rounded bg-[#ff4500] px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#e03d00] focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                    className="rounded border border-[#343536] px-5 py-2 text-sm font-medium text-[#d7dadc] transition-colors hover:border-[#818384] focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
                 >
                     Got it
                 </button>

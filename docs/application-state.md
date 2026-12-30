@@ -12,7 +12,13 @@ The same response lists hidden posts and comments in `items`, as the SHA-256 of 
 
 The service allows CORS for GET `/api/config` and `/api/blocklist` from its exact `SEARCH_ORIGIN`, normally `https://rosint.dev`. Admin endpoints and public POST intake are not enabled for cross-origin access. Intake must originate from the removal service itself.
 
-Legacy `/removal` and `/admin` URLs redirect to the service. The public Worker retains only public config/blocklist proxies for older frontend clients. Its other `/api/*` paths return 404.
+Legacy `/removal` and `/admin` URLs redirect to the service. The public Worker retains only public config/blocklist proxies for older frontend clients, plus `POST /api/notify`. Its other `/api/*` paths return 404.
+
+## Downtime popup and email signups
+
+`SITE_DOWN` in `src/App.jsx` shows the popup. Its signup form posts to `/api/notify` (`worker/notify.js`), which saves each address as a key in the `NOTIFY_EMAILS` KV namespace. Keys expire after 90 days, and signups are limited to about 5 a minute per IP address. The Workers Free plan allows 1,000 KV writes a day; after that the form shows an error until midnight UTC. Addresses are not verified, and nothing sends the email yet.
+
+To read the list, find the id of `rosint-notify-emails` with `npx wrangler kv namespace list`, then run `npx wrangler kv key list --namespace-id <id> --remote`. The privacy section promises one email and then deletion, so delete the keys once it is sent.
 
 ## Local verification
 

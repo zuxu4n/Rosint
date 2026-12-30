@@ -17,6 +17,10 @@
   ],
   "vars": { "REMOVAL_SERVICE_ORIGIN": "https://removal.rosint.dev" },
   "services": [{ "binding": "REMOVAL_SERVICE", "service": "rosint-removal" }],
+  // "Rosint is back" signups. No id: the first deploy creates the namespace and
+  // later deploys keep using it.
+  "kv_namespaces": [{ "binding": "NOTIFY_EMAILS" }],
+  "ratelimits": [{ "name": "NOTIFY_LIMITER", "namespace_id": "2001", "simple": { "limit": 5, "period": 60 } }],
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",

@@ -1,4 +1,7 @@
-// Public search Worker: redirects legacy feature URLs and proxies only public reads.
+// Public search Worker: redirects legacy feature URLs, proxies only public reads,
+// and takes "Rosint is back" email signups.
+import { notifySignup } from './notify.js';
+
 export function createHandler(fetcher = fetch) {
     return async (request, env) => {
         const url = new URL(request.url);
@@ -14,6 +17,7 @@ export function createHandler(fetcher = fetch) {
             return Response.redirect(new URL('/' + url.search, origin).href, 302);
         }
         if (url.pathname.startsWith('/api/')) {
+            if (request.method === 'POST' && url.pathname === '/api/notify') return notifySignup(request, env);
             if (request.method === 'GET' && ['/api/config', '/api/blocklist'].includes(url.pathname)) {
                 try {
                     const readService = env.REMOVAL_SERVICE ? env.REMOVAL_SERVICE.fetch.bind(env.REMOVAL_SERVICE) : fetcher;
